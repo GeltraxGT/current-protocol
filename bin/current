@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Current Protocol command-line interface.
+
+Subcommands:
+    current demo                     run current.core.run_demo()
+    current bench [--seeds N,N,...] [--output PATH]
+                                     run the benchmark, write results JSON
+    current sim [--scenario NAME] [--policy NAME] [--seed N]
+                                     one scenario/policy from run_benchmark
+
+Exit codes (SPEC.md section 11): 0 success, 2 usage error or refused
+run (core absent, unknown scenario/policy), 1 runtime failure (core
+present but broken/incompatible, or the run itself failed). A missing
+core is a refusal, never an occasion to emit invented numbers.
+"""
+
+import argparse
+import importlib
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_SEEDS = list(range(10))
+DEFAULT_OUTPUT = os.path.join(REPO_ROOT, "bench", "results.json")
+
+
+class CoreAbsent(Exception):
+    """current.core is not present; the run must be refused."""
+
+
+class CoreBroken(Exception):
+    """current.core is present but broken or incompatible."""
+
+
+def load_core():
+    """Import current.core, distinguishing absent from broken."""
+    if REPO_ROOT not in sys.path:
+        sys.path.insert(0, REPO_ROOT)
+    try:
+        spec = importlib.util.find_spec("current.core")
+    except (ImportError, ValueError) as exc:
+        raise CoreAbsent(str(exc)) from exc
+    if spec is None:
+        raise CoreAbsent("no module named 'current.core'")
+    try:
+        return importlib.import_module("current.core")
+    except Exception as exc:  # present but fails to import
+        raise CoreBroken(f"current.core failed to import: {exc}") from exc
+
+
+def require(core, name):
+    func = getattr(core, name, None)
+    if not callable(func):
+        raise CoreBroken(
+            f"current.core has no callable {name}; "
+            "core is incompatible with the contract.")
+    return func
+
+
+def parse_seeds(text):
+    try:
+        seeds = [int(part) for part in text.split(",") if part.strip()]
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"seeds must be comma-separated integers, got {text!r}")
+    if not seeds:
+        raise argparse.ArgumentTypeError("seeds must not be empty")
+    return seeds
+
+
+def write_results(output_path, payload):
+    directory = os.path.dirname(os.path.abspath(output_path))
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=directory, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        os.replace(tmp_path, output_path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def run_benchmark(core, seeds):
+    results = require(core, "run_benchmark")(seeds=seeds)
+    if not isinstance(results, dict):
+        raise CoreBroken(
+            "run_benchmark did not return a dict "
+            "{scenario: {policy: {metrics}}}.")
+    return results
+
+
+def cmd_demo(core, _args):
+    summary = require(core, "run_demo")()
+    if isinstance(summary, str):
+        print(summary)
+    else:
+        print(json.dumps(summary, indent=2, sort_keys=True, default=str))
+    return 0
+
+
+def cmd_bench(core, args):
+    results = run_benchmark(core, args.seeds)
+    write_results(args.output, {"seeds": args.seeds, "results": results})
+    for scenario in sorted(results):
+        policies = results[scenario]
+        if not isinstance(policies, dict):
+            print(f"{scenario}: {policies!r}")
+            continue
+        for policy in sorted(policies):
+            print(f"{scenario} / {policy}: "
+                  f"{json.dumps(policies[policy], sort_keys=True, default=str)}")
+    print(f"wrote {args.output} (seeds={args.seeds})")
+    return 0
+
+
+def cmd_sim(core, args):
+    scenarios = getattr(core, "SCENARIOS", None)
+    policies = getattr(core, "POLICIES", None)
+    if args.scenario is not None and scenarios is not None \
+            and args.scenario not in scenarios:
+        print(f"error: unknown scenario {args.scenario!r}; "
+              f"known: {', '.join(map(str, scenarios))}", file=sys.stderr)
+        return 2
+    if args.policy is not None and policies is not None \
+            and args.policy not in policies:
+        print(f"error: unknown policy {args.policy!r}; "
+              f"known: {', '.join(map(str, policies))}", file=sys.stderr)
+        return 2
+    results = run_benchmark(core, [args.seed])
+    if args.scenario is not None:
+        if args.scenario not in results:
+            print(f"error: scenario {args.scenario!r} missing from "
+                  "benchmark results.", file=sys.stderr)
+            return 1
+        results = {args.scenario: results[args.scenario]}
+    if args.policy is not None:
+        narrowed = {}
+        for scenario, by_policy in results.items():
+            if isinstance(by_policy, dict) and args.policy in by_policy:
+                narrowed[scenario] = {args.policy: by_policy[args.policy]}
+        if not narrowed:
+            print(f"error: policy {args.policy!r} missing from "
+                  "benchmark results.", file=sys.stderr)
+            return 1
+        results = narrowed
+    print(json.dumps({"seed": args.seed, "results": results},
+                     indent=2, sort_keys=True, default=str))
+    return 0
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="current",
+        description="Current Protocol: ocean current routing simulation.")
+    sub = parser.add_subparsers(dest="command", metavar="COMMAND")
+
+    sub.add_parser("demo", help="run the core demo summary")
+
+    bench = sub.add_parser(
+        "bench", help="run the benchmark and write results JSON")
+    bench.add_argument("--seeds", type=parse_seeds,
+                       default=list(DEFAULT_SEEDS), metavar="N,N,...",
+                       help="comma-separated seeds (default: %(default)s)")
+    bench.add_argument("--output", default=DEFAULT_OUTPUT, metavar="PATH",
+                       help="results path (default: bench/results.json)")
+
+    sim = sub.add_parser(
+        "sim", help="run one seed, optionally one scenario/policy")
+    sim.add_argument("--scenario", metavar="NAME",
+                     help="scenario name, e.g. favourable")
+    sim.add_argument("--policy", metavar="NAME",
+                     help="policy name, e.g. drift")
+    sim.add_argument("--seed", type=int, default=0, metavar="N",
+                     help="seed (default: %(default)s)")
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command is None:
+        parser.print_usage(sys.stderr)
+        print("error: a subcommand is required: demo, bench, or sim",
+              file=sys.stderr)
+        return 2
+    handler = {"demo": cmd_demo, "bench": cmd_bench, "sim": cmd_sim}[args.command]
+    try:
+        core = load_core()
+        return handler(core, args)
+    except CoreAbsent:
+        print("error: current.core is not present in this checkout; "
+              f"refusing to run '{args.command}' or fabricate results. "
+              "Merge the core slice first.", file=sys.stderr)
+        return 2
+    except CoreBroken as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except (OSError, TypeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:  # core raised at runtime
+        print(f"error: {args.command} failed: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
