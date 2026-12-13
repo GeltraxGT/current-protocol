@@ -1,2 +1,127 @@
-<!doctype html><meta charset="utf-8"><title>Current Protocol</title>
-<p>Demo under construction.</p>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Current Protocol — drift bottles vs powered ship</title>
+<meta name="description" content="In-browser miniature simulation of ocean current routing: gyres, a western boundary jet, drift bottles and a powered ship racing to a target.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b3b4a'/%3E%3Cpath d='M4 12c4-4 8-4 12 0s8 4 12 0' fill='none' stroke='%237fd1c0' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M4 21c4-4 8-4 12 0s8 4 12 0' fill='none' stroke='%23e8c872' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="masthead">
+  <p class="kicker">Current Protocol · crazy slate 11</p>
+  <h1>Free transport, if you wait.</h1>
+  <p class="lede">Drift bottles ride a subtropical gyre, a western boundary jet, an equatorial
+  current and a slow deep conveyor. A powered ship ignores all of it and pays for every tick.
+  Same release point, same target, same horizon — who arrives, and at what energy cost?</p>
+  <p class="label-note"><strong>In-browser simulation.</strong> This page mirrors the core rules
+  of the Python model in miniature (analytic current field, five policies, delivery radius,
+  energy accounting). It is a labelled toy, not the benchmark — the repository benchmark is
+  the source of record for numbers.</p>
+</header>
+
+<main>
+  <section class="controls" aria-label="Simulation controls">
+    <div class="control">
+      <label for="scenario">Scenario</label>
+      <select id="scenario">
+        <option value="favourable" selected>favourable — gyre runs your way</option>
+        <option value="adverse">adverse — gyre runs against you</option>
+        <option value="gyre_trap">gyre_trap — target across the centre</option>
+        <option value="boundary_jet">boundary_jet — ride the western jet</option>
+        <option value="calm">calm — almost no current</option>
+        <option value="shifting">shifting (shifting_currents) — eddies move the field</option>
+        <option value="conveyor">conveyor — slow deep lane vs surface</option>
+      </select>
+    </div>
+    <div class="control">
+      <label for="policy">Highlight policy</label>
+      <select id="policy">
+        <option value="drift" selected>drift — current only, no energy</option>
+        <option value="drift_steer">drift_steer — drift + tiny rudder</option>
+        <option value="powered">powered — straight line, full energy</option>
+        <option value="powered_assist">powered_assist — powered, rides currents</option>
+        <option value="gyre_hop">gyre_hop — enter, ride, exit</option>
+      </select>
+    </div>
+    <div class="control">
+      <label for="seed">Seed</label>
+      <input id="seed" type="number" value="7" min="0" max="99999" step="1">
+    </div>
+    <div class="control">
+      <label for="speed">Speed</label>
+      <select id="speed">
+        <option value="1">1×</option>
+        <option value="2" selected>2×</option>
+        <option value="5">5×</option>
+        <option value="12">12×</option>
+      </select>
+    </div>
+    <div class="buttons">
+      <button id="play" type="button" aria-pressed="false">Play</button>
+      <button id="step" type="button">Step 10 ticks</button>
+      <button id="reset" type="button">Reset race</button>
+      <label class="check"><input id="reduce" type="checkbox"> Reduce motion</label>
+    </div>
+  </section>
+
+  <p id="scenario-note" class="scenario-note"></p>
+
+  <div class="stage-wrap">
+    <div id="loading" class="loading" role="status">Loading simulation… charting the gyre.</div>
+    <canvas id="ocean" width="1000" height="600" tabindex="0"
+      aria-label="Ocean chart. Animated current arrows show the gyre, boundary jet, equatorial current and conveyor lane. Five vessels race from the release point to the target. Press Space to play or pause, Right arrow to step, R to reset."></canvas>
+  </div>
+  <p class="keys">Keyboard: focus the chart, then <kbd>Space</kbd> play / pause ·
+  <kbd>→</kbd> step 10 ticks · <kbd>R</kbd> reset. All controls above are ordinary
+  buttons and menus, reachable with <kbd>Tab</kbd>.</p>
+
+  <section aria-label="Race counters">
+    <h2>Counters, in words</h2>
+    <p id="summary" class="summary">Race not started yet.</p>
+    <div class="table-wrap">
+    <table id="counters">
+      <caption>One row per policy, all released from the identical seeded origin toward the
+      identical target. Miss distance is the remaining distance to the target for vessels
+      not yet delivered.</caption>
+      <thead>
+        <tr><th scope="col">Policy</th><th scope="col">Status</th><th scope="col">Ticks</th>
+        <th scope="col">Energy units</th><th scope="col">Distance travelled</th>
+        <th scope="col">Miss distance</th></tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+    </div>
+    <p id="live" class="visually-hidden" aria-live="polite"></p>
+  </section>
+
+  <section class="how">
+    <h2>How to read the chart</h2>
+    <ul>
+      <li><strong>Streamlines and arrows</strong> sample the analytic current field: a clockwise
+      subtropical gyre, a narrow fast western boundary jet on the left edge, a westward
+      equatorial current, and a slow eastward deep conveyor lane along the bottom.</li>
+      <li><strong>Bottles</strong> (round markers) drift, steer a little, or hop into the gyre.
+      The <strong>ship</strong> (triangle) is powered: straight-line routing that ignores
+      currents, or current-assisted routing that rides favourable flow.</li>
+      <li><strong>Energy</strong> is charged per tick of propulsion: drift pays nothing,
+      a rudder pays a trickle, the powered ship pays in full. Waiting is free; arriving is not guaranteed.</li>
+      <li>Try <em>gyre_trap</em>: the bottle can orbit for the whole horizon while the ship
+      crosses the centre. Try <em>conveyor</em>: the deep lane is slow, steady, and nearly free.</li>
+    </ul>
+    <p class="limits">Honest limits: one analytic gyre, no coastlines, no weather, no forecast
+    error, no congestion. Real shipping chose engines because schedules beat free drift —
+    the benchmark in the repository measures exactly that trade-off, losses included.</p>
+  </section>
+</main>
+
+<footer>
+  <p>Current Protocol — research toy simulation. Zero external resources on this page:
+  no fonts, no CDN, no tracking.</p>
+</footer>
+<noscript><p class="noscript">This demo needs JavaScript to run the in-browser simulation.
+The Python core and benchmark in the repository run without a browser.</p></noscript>
+<script src="current.js"></script>
+</body>
+</html>
